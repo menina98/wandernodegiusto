@@ -1,0 +1,73 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(data) {
+      return isSignedIn() && data.authorId == request.auth.uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Post validation
+    function isValidPost(data) {
+      return data.keys().hasAll(['title', 'content', 'authorId', 'authorName', 'category', 'createdAt', 'likesCount']) &&
+             data.keys().size() == 7 &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             data.content is string && data.content.size() > 0 && data.content.size() <= 10000 &&
+             data.authorId == request.auth.uid &&
+             data.authorName is string &&
+             data.category in ['Hidden Gems', 'Meetups', 'Tips & Tricks', 'General'] &&
+             data.createdAt == request.time &&
+             data.likesCount is int;
+    }
+
+    // Comment validation
+    function isValidComment(data) {
+      return data.keys().hasAll(['postId', 'content', 'authorId', 'authorName', 'createdAt']) &&
+             data.keys().size() == 5 &&
+             data.postId is string &&
+             data.content is string && data.content.size() > 0 && data.content.size() <= 2000 &&
+             data.authorId == request.auth.uid &&
+             data.authorName is string &&
+             data.createdAt == request.time;
+    }
+
+    // Posts Collection
+    match /posts/{postId} {
+      allow read: if true;
+      allow create: if isSignedIn() && isValidPost(request.resource.data);
+      allow update: if isSignedIn() && (
+        // Action: Edit
+        (isOwner(resource.data) && 
+         isValidPost(request.resource.data) &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'content', 'category', 'updatedAt', 'likesCount'])) ||
+        // Action: Like (anyone can increment likesCount)
+        (!isOwner(resource.data) && 
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount']) &&
+         request.resource.data.likesCount == resource.data.likesCount + 1)
+      );
+      allow delete: if isOwner(resource.data);
+
+      // Comments Sub-collection
+      match /comments/{commentId} {
+        allow read: if true;
+        allow create: if isSignedIn() && isValidComment(request.resource.data);
+        allow update: if isOwner(resource.data) &&
+                         isValidComment(request.resource.data) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content', 'updatedAt']);
+        allow delete: if isOwner(resource.data);
+      }
+    }
+  }
+}
